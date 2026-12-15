@@ -150,6 +150,8 @@ class CrewExecutionService:
                 "RESOURCE_EXHAUSTED",
                 "504",
                 "DEADLINE_EXCEEDED",
+                "404",
+                "NOT_FOUND",
             )
         )
 

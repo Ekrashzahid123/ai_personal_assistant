@@ -2,6 +2,7 @@
 
 import json
 import logging
+import time
 from typing import Any, Optional
 from google import genai
 from google.genai import types
@@ -99,7 +100,7 @@ class LLMService:
 
     @staticmethod
     def _is_transient_model_error(exc: Exception) -> bool:
-        """Return True if an exception looks like a temporary overload/rate-limit error."""
+        """Return True if an exception looks like a temporary overload/rate-limit/model-unavailable error."""
         msg = str(exc).upper()
         return any(
             token in msg
@@ -110,6 +111,8 @@ class LLMService:
                 "RESOURCE_EXHAUSTED",
                 "504",
                 "DEADLINE_EXCEEDED",
+                "404",
+                "NOT_FOUND",
             )
         )
 
@@ -135,9 +138,10 @@ class LLMService:
                     logger.warning(
                         "Model '%s' transiently unavailable (%s); trying fallback '%s'.",
                         model_name,
-                        exc,
+                        sanitize_credentials(str(exc)),
                         candidates[idx + 1],
                     )
+                    time.sleep(0.4)
                     continue
                 raise
         raise last_exc or LLMServiceError("No Gemini model candidates available.")

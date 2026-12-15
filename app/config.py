@@ -20,11 +20,11 @@ class Settings(BaseSettings):
     GEMINI_FALLBACK_MODELS: list[str] = Field(
         default_factory=lambda: [
             "gemini-3.1-flash-lite-preview",
-            "gemini-3.5-flash-lite",
             "gemini-3-flash-preview",
+            "gemini-flash-lite-latest",
         ]
     )
-    LLM_TIMEOUT_SECONDS: int = 30
+    LLM_TIMEOUT_SECONDS: int = 15
 
     DEFAULT_TIMEZONE: str = "Asia/Karachi"
     CONTEXT_MESSAGE_LIMIT: int = 10
