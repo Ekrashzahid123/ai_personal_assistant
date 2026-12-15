@@ -63,66 +63,17 @@ Implementation of **Features 1, 2, 3, 4, 6, 7, and 8** for the Axis Cyber Techno
 
 ```mermaid
 flowchart TD
-    UI["Streamlit 7-Tab UI (streamlit_app.py) / HTTP Client"]
-
-    subgraph B1["Boundary 1: Auth & Untrusted Input Perimeter (app/main.py + auth_service.py)"]
-        AUTH["AuthService.resolve_user_id (Bearer / X-Auth-Token -> 401/403)"]
-        UPLOAD["Upload Validator (PNG/JPEG/WEBP <= 5 MB)"]
-        SANITIZE["sanitize_credentials (Redacts AIza / AQ. / sk- on 502)"]
-    end
-
-    subgraph B2["Boundary 2: Context, NLU & Untrusted Data Framing (conversation_service.py + llm_service.py)"]
-        CTX["ContextService (Recent 10 msgs + PendingTaskState)"]
-        MEM["MemoryService (Load/Save User Preferences)"]
-        CARD_EXT["LLMService.extract_business_card (Image -> Untrusted JSON)"]
-        NLU["LLMService.analyze_request (gemini-3.1-flash-lite + Fallback -> LLMStructuredResponse)"]
-    end
-
-    subgraph B3["Boundary 3: Deterministic Validation & Approval Gate (intent_service.py + date_parser.py)"]
-        PARSE["date_parser (resolve_date, normalize_time, parse_reminder_minutes)"]
-        CHECK["Missing Info, Contact Ambiguity & Card/Preference Conflict Checks"]
-        READONLY["Read-Only Path (search_contact, view/save_preference)"]
-        GATE{"Explicit User Approval? (confirm_existing)"}
-    end
-
-    subgraph B4["Boundary 4: CrewAI Tool Execution & Recovery (crew_service.py + assistant_tools.py)"]
-        CREW["CrewExecutionService (Agent + Task + Crew.kickoff / Sequential BaseTools)"]
-        TOOLS["Python-Bound user_id BaseTools: search_contact, save_contact, create_or_update_meeting, create_reminder, draft_email"]
-        FAIL["ToolExecutionFailedError / simulate_failure_tool -> partial_failure (Retry resumes only incomplete steps)"]
-    end
-
-    subgraph DB["Storage Layer: User-Isolated SQLite (repository.py + models.py + RLock)"]
-        T_CONV["conversations, messages, pending_tasks"]
-        T_MEM["user_preferences, synthetic_contacts"]
-        T_WORK["meetings, reminders, email_drafts (status='draft', keyed by user_id + task_id)"]
-    end
-
-    UI -->|"POST /chat, /chat/upload, GET /workspace, /preferences, /conversations"| AUTH
-    UI -->|"Image bytes"| UPLOAD
-    AUTH -->|"Authoritative user_id (never from LLM/chat text)"| CTX
-    AUTH -->|"Authoritative user_id"| MEM
-    UPLOAD --> CARD_EXT
-    CARD_EXT -->|"[Uploaded card data (untrusted input)]"| NLU
-    CTX --> NLU
-    MEM --> NLU
-    NLU --> PARSE
-    NLU -.->|"API error"| SANITIZE
-    SANITIZE --> UI
-    PARSE --> CHECK
-    CHECK -->|"Missing info / ambiguity / conflict"| UI
-    CHECK -->|"Read-only"| READONLY
-    READONLY --> T_MEM
-    CHECK -->|"ready_for_confirmation (0 DB writes yet)"| GATE
-    GATE -->|"Not confirmed / Edited after approval"| T_CONV
-    GATE -->|"Confirmed or Retry"| CREW
-    CREW --> TOOLS
-    TOOLS -->|"Success"| T_WORK
-    TOOLS -->|"save_contact"| T_MEM
-    TOOLS -->|"Step fails"| FAIL
-    FAIL --> T_CONV
-    CTX <--> T_CONV
-    MEM <--> T_MEM
-    AUTH -->|"GET /workspace, /preferences, /conversations"| DB
+    U["User / Streamlit UI (ChatRequest or Image Upload + Bearer Token)"] --> B1
+    B1["1. Auth & Input Boundary: AuthService.resolve_user_id (401/403)"] -->|"Authoritative user_id + Untrusted Card Data"| B2
+    B2["2. Gemini NLU: LLMStructuredResponse + ExtractedBusinessCard (ExtractedEntities: contact_name, participants, meeting_date, meeting_time, reminder_minutes_before, email_requirements)"] -->|"Ordered PlannedActions: schedule_meeting, update_meeting, search_contact, save_contact, draft_email, create_reminder"| B3
+    B3{"3. Validation & Approval Gate: IntentService (awaiting_info / awaiting_clarification / ready_for_confirmation)"}
+    B3 -->|"Clarify / Ask Approval / Read-Only search_contact"| U
+    B3 -->|"confirm_task / Retry"| B4
+    B4["4. CrewAI Tools: SearchContactTool, SaveContactTool, CreateOrUpdateMeetingTool, CreateReminderTool, DraftEmailTool"] -->|"Upsert by user_id + task_id -> simulated_completed"| DB["SQLite Tables: conversations, messages, pending_tasks, synthetic_contacts, user_preferences, meetings, reminders, email_drafts"]
+    B4 -->|"ToolExecutionFailedError -> partial_failure (failed + planned)"| FAIL["Recovery Path (Retry skips simulated_executed steps)"]
+    FAIL --> U
+    DB <-->|"ContextService + MemoryService (ChatResponse)"| B2
+    DB -->|"GET /workspace, /preferences, /conversations"| B1
 ```
 
 ### Key Boundaries & Tool Execution Path
