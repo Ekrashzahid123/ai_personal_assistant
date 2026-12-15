@@ -59,6 +59,81 @@ Implementation of **Features 1, 2, 3, 4, 6, 7, and 8** for the Axis Cyber Techno
 
 ---
 
+## Architecture & Data Flow
+
+```mermaid
+flowchart TD
+    UI["Streamlit 7-Tab UI (streamlit_app.py) / HTTP Client"]
+
+    subgraph B1["Boundary 1: Auth & Untrusted Input Perimeter (app/main.py + auth_service.py)"]
+        AUTH["AuthService.resolve_user_id (Bearer / X-Auth-Token -> 401/403)"]
+        UPLOAD["Upload Validator (PNG/JPEG/WEBP <= 5 MB)"]
+        SANITIZE["sanitize_credentials (Redacts AIza / AQ. / sk- on 502)"]
+    end
+
+    subgraph B2["Boundary 2: Context, NLU & Untrusted Data Framing (conversation_service.py + llm_service.py)"]
+        CTX["ContextService (Recent 10 msgs + PendingTaskState)"]
+        MEM["MemoryService (Load/Save User Preferences)"]
+        CARD_EXT["LLMService.extract_business_card (Image -> Untrusted JSON)"]
+        NLU["LLMService.analyze_request (gemini-3.1-flash-lite + Fallback -> LLMStructuredResponse)"]
+    end
+
+    subgraph B3["Boundary 3: Deterministic Validation & Approval Gate (intent_service.py + date_parser.py)"]
+        PARSE["date_parser (resolve_date, normalize_time, parse_reminder_minutes)"]
+        CHECK["Missing Info, Contact Ambiguity & Card/Preference Conflict Checks"]
+        READONLY["Read-Only Path (search_contact, view/save_preference)"]
+        GATE{"Explicit User Approval? (confirm_existing)"}
+    end
+
+    subgraph B4["Boundary 4: CrewAI Tool Execution & Recovery (crew_service.py + assistant_tools.py)"]
+        CREW["CrewExecutionService (Agent + Task + Crew.kickoff / Sequential BaseTools)"]
+        TOOLS["Python-Bound user_id BaseTools: search_contact, save_contact, create_or_update_meeting, create_reminder, draft_email"]
+        FAIL["ToolExecutionFailedError / simulate_failure_tool -> partial_failure (Retry resumes only incomplete steps)"]
+    end
+
+    subgraph DB["Storage Layer: User-Isolated SQLite (repository.py + models.py + RLock)"]
+        T_CONV["conversations, messages, pending_tasks"]
+        T_MEM["user_preferences, synthetic_contacts"]
+        T_WORK["meetings, reminders, email_drafts (status='draft', keyed by user_id + task_id)"]
+    end
+
+    UI -->|"POST /chat, /chat/upload, GET /workspace, /preferences, /conversations"| AUTH
+    UI -->|"Image bytes"| UPLOAD
+    AUTH -->|"Authoritative user_id (never from LLM/chat text)"| CTX
+    AUTH -->|"Authoritative user_id"| MEM
+    UPLOAD --> CARD_EXT
+    CARD_EXT -->|"[Uploaded card data (untrusted input)]"| NLU
+    CTX --> NLU
+    MEM --> NLU
+    NLU --> PARSE
+    NLU -.->|"API error"| SANITIZE
+    SANITIZE --> UI
+    PARSE --> CHECK
+    CHECK -->|"Missing info / ambiguity / conflict"| UI
+    CHECK -->|"Read-only"| READONLY
+    READONLY --> T_MEM
+    CHECK -->|"ready_for_confirmation (0 DB writes yet)"| GATE
+    GATE -->|"Not confirmed / Edited after approval"| T_CONV
+    GATE -->|"Confirmed or Retry"| CREW
+    CREW --> TOOLS
+    TOOLS -->|"Success"| T_WORK
+    TOOLS -->|"save_contact"| T_MEM
+    TOOLS -->|"Step fails"| FAIL
+    FAIL --> T_CONV
+    CTX <--> T_CONV
+    MEM <--> T_MEM
+    AUTH -->|"GET /workspace, /preferences, /conversations"| DB
+```
+
+### Key Boundaries & Tool Execution Path
+
+1. **Auth & Input Perimeter (`app/main.py`, `app/services/auth_service.py`):** Resolves `user_id` strictly from `Authorization: Bearer` / `X-Auth-Token` (`401`/`403`), validates uploaded images (`<= 5 MB`), and scrubs `AIza...`, `AQ....`, and `sk-...` tokens via `sanitize_credentials()`.
+2. **Context, Memory & Untrusted Framing (`conversation_service.py`, `llm_service.py`):** Loads scoped history and preferences, frames business card extractions as `[Uploaded business card extracted data (untrusted input)]`, and enforces `LLMStructuredResponse` via Gemini.
+3. **Deterministic Validation & Approval Gate (`intent_service.py`, `date_parser.py`):** Normalizes dates/times (`None` for vague words), checks missing fields/ambiguities/conflicts, and blocks calendar/email/reminder writes at `ready_for_confirmation` until explicit approval (or re-approval after edits).
+4. **CrewAI Tool Execution & Storage Isolation (`crew_service.py`, `assistant_tools.py`, `repository.py`):** Executes the 5 Python-bound `user_id` `BaseTool`s (`search_contact`, `save_contact`, `create_or_update_meeting`, `create_reminder`, `draft_email`), serializes SQLite writes with `threading.RLock()` and `(user_id, task_id)` upserts, enforces `status="draft"`, and marks `partial_failure` on tool errors so retries resume only incomplete steps.
+
+---
+
 ## Project Structure
 
 ```text
