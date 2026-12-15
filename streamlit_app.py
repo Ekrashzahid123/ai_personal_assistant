@@ -81,7 +81,13 @@ def execute_chat_turn(
     st.session_state.messages.append({"role": "user", "content": display_msg, "meta": None})
     st.session_state.last_api_error = None
 
-    with st.spinner("Processing with Gemini & CrewAI..."):
+    thinking_slot = st.session_state.get("_thinking_slot")
+    if thinking_slot is not None:
+        with thinking_slot.container():
+            with st.chat_message("assistant"):
+                st.info("⏳ **Assistant thinking...**")
+
+    with st.spinner("Assistant thinking..."):
         try:
             if uploaded_file is not None:
                 filename, file_bytes, mime_type = uploaded_file
@@ -143,6 +149,9 @@ def execute_chat_turn(
             st.session_state.messages.append(
                 {"role": "assistant", "content": err_text, "meta": None}
             )
+        finally:
+            if thinking_slot is not None:
+                thinking_slot.empty()
 
 
 def fetch_json(
@@ -334,6 +343,7 @@ st.title("AI Personal Assistant")
 st.caption(
     f"Active User: `{user_id}` · Auth: `{auth_mode}` · Timezone: `{timezone}` · Failure Injection: `{st.session_state.simulate_failure_tool}`"
 )
+st.session_state["_thinking_slot"] = st.empty()
 
 if st.session_state.last_api_error:
     st.error(st.session_state.last_api_error)
