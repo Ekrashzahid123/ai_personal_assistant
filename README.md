@@ -4,6 +4,18 @@ Implementation of **Features 1, 2, 3, 4, 6, 7, and 8** for the Axis Cyber Techno
 
 ---
 
+## AI Tools & Frameworks Used
+
+- **Google Gemini (`google-genai`, primary `gemini-3.1-flash-lite` + failover chain):** Powers natural-language structured intent/entity extraction (`LLMStructuredResponse`) and multimodal business card image extraction (`ExtractedBusinessCard`) using Pydantic `response_schema`.
+- **CrewAI (`crewai.Agent`, `Task`, `Crew`, `BaseTool`):** Executes explicitly approved multi-step workflows via 4 user-scoped SQLite tool capabilities (5 `BaseTool` classes in `app/tools/assistant_tools.py`):
+  - `SearchContactTool` (`search_contact`) & `SaveContactTool` (`save_contact`) — search and save user-isolated contacts.
+  - `CreateOrUpdateMeetingTool` (`create_or_update_meeting`) — schedule or update simulated meetings.
+  - `CreateReminderTool` (`create_reminder`) — create time-offset or scheduled reminders.
+  - `DraftEmailTool` (`draft_email`) — create email drafts strictly stored with `status="draft"` (never sent).
+- **FastAPI + Pydantic v2 + SQLAlchemy/SQLite + Streamlit:** Provides REST endpoints (`/chat`, `/chat/upload`, `/preferences`, `/workspace`, `/conversations`), Bearer-token auth & isolation, persistent state, and a 7-tab interactive UI.
+
+---
+
 ## Implemented Scope
 
 - **Feature 1: Intelligent Request Understanding**

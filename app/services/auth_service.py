@@ -35,6 +35,7 @@ def sanitize_credentials(text: str) -> str:
     import re
 
     redacted = re.sub(r"AIza[0-9A-Za-z\-_]{10,}", "[REDACTED_API_KEY]", text)
+    redacted = re.sub(r"AQ\.[0-9A-Za-z\-_]{10,}", "[REDACTED_API_KEY]", redacted)
     redacted = re.sub(
         r"(Bearer\s+)[A-Za-z0-9\-_\.]{6,}",
         r"\1[REDACTED_TOKEN]",
