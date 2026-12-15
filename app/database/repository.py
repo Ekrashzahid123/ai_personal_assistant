@@ -82,7 +82,7 @@ class AssistantRepository:
             raise ConversationNotFoundError(
                 f"Conversation '{conversation_id}' was not found."
             )
-        if user_id is not None and conversation.user_id != user_id:
+        if not user_id or conversation.user_id != user_id:
             logger.warning(
                 "User isolation violation on read: user=%s conversation=%s owner=%s",
                 user_id,

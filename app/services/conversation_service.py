@@ -122,6 +122,7 @@ class ConversationService:
             reference_dt=current_dt,
             raw_message=request.message,
             extracted_card=extracted_card,
+            simulate_failure_tool=request.simulate_failure_tool,
         )
 
         self.repository.add_message(

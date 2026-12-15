@@ -39,6 +39,12 @@ from app.models.schemas import (
     PreferencesListResponse,
     WorkspaceResponse,
 )
+from app.services.auth_service import (
+    AuthService,
+    AuthenticationError,
+    AuthorizationError,
+    sanitize_credentials,
+)
 from app.services.conversation_service import ConversationService
 from app.services.crew_service import CrewExecutionError, CrewExecutionService
 from app.services.llm_service import LLMService, LLMServiceError
@@ -64,10 +70,41 @@ def create_app(
     engine = engine_override or create_db_engine(cfg.DATABASE_URL)
     session_factory = create_session_factory(engine)
     llm_service = llm_service_override or LLMService(settings=cfg)
+    auth_service = AuthService(settings=cfg)
     crew_service = crew_service_override or CrewExecutionService(
         settings=cfg,
         allow_tool_fallback=(llm_service_override is not None),
     )
+
+    def resolve_effective_user_id(
+        claimed_user_id: Optional[str],
+        authorization: Optional[str],
+        x_auth_token: Optional[str],
+        require_non_empty: bool = True,
+    ) -> Optional[str]:
+        try:
+            resolved = auth_service.resolve_user_id(
+                claimed_user_id=claimed_user_id,
+                authorization=authorization,
+                x_auth_token=x_auth_token,
+            )
+        except AuthenticationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=str(exc),
+            ) from exc
+        except AuthorizationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc),
+            ) from exc
+
+        if require_non_empty and not resolved:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="user_id or authentication token is required.",
+            )
+        return resolved
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -119,11 +156,19 @@ def create_app(
     @application.post("/chat", response_model=ChatResponse, tags=["Assistant"])
     def chat(
         request: ChatRequest,
+        authorization: Optional[str] = Header(default=None),
+        x_auth_token: Optional[str] = Header(default=None, alias="X-Auth-Token"),
         service: ConversationService = Depends(get_conversation_service),
     ) -> ChatResponse:
         """Process a natural-language user request with contextual state."""
+        effective_user = resolve_effective_user_id(
+            claimed_user_id=request.user_id,
+            authorization=authorization,
+            x_auth_token=x_auth_token,
+        )
+        secured_request = request.model_copy(update={"user_id": effective_user})
         try:
-            return service.handle_chat(request)
+            return service.handle_chat(secured_request)
         except InvalidTimezoneError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -137,12 +182,12 @@ def create_app(
         except LLMServiceError as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=str(exc),
+                detail=sanitize_credentials(str(exc)),
             ) from exc
         except CrewExecutionError as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=str(exc),
+                detail=sanitize_credentials(str(exc)),
             ) from exc
 
     @application.post("/chat/upload", response_model=ChatResponse, tags=["Assistant"])
@@ -151,10 +196,18 @@ def create_app(
         message: str = Form(...),
         conversation_id: Optional[str] = Form(default=None),
         timezone: Optional[str] = Form(default=None),
+        simulate_failure_tool: Optional[str] = Form(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_auth_token: Optional[str] = Header(default=None, alias="X-Auth-Token"),
         file: UploadFile = File(...),
         service: ConversationService = Depends(get_conversation_service),
     ) -> ChatResponse:
         """Process an uploaded business card image together with natural-language instructions."""
+        effective_user = resolve_effective_user_id(
+            claimed_user_id=user_id,
+            authorization=authorization,
+            x_auth_token=x_auth_token,
+        )
         content_type = (file.content_type or "").lower()
         if content_type not in ALLOWED_IMAGE_TYPES:
             raise HTTPException(
@@ -176,10 +229,11 @@ def create_app(
 
         try:
             chat_req = ChatRequest(
-                user_id=user_id,
+                user_id=effective_user,
                 conversation_id=conversation_id,
                 message=message,
                 timezone=timezone,
+                simulate_failure_tool=simulate_failure_tool or None,
             )
         except ValidationError as exc:
             raise HTTPException(
@@ -207,12 +261,12 @@ def create_app(
         except LLMServiceError as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=str(exc),
+                detail=sanitize_credentials(str(exc)),
             ) from exc
         except CrewExecutionError as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=str(exc),
+                detail=sanitize_credentials(str(exc)),
             ) from exc
 
     @application.get(
@@ -221,36 +275,44 @@ def create_app(
         tags=["Memory"],
     )
     def list_user_preferences(
-        user_id: str = Query(..., min_length=1),
+        user_id: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_auth_token: Optional[str] = Header(default=None, alias="X-Auth-Token"),
         service: ConversationService = Depends(get_conversation_service),
     ) -> PreferencesListResponse:
         """Retrieve persistent preferences for the specified user."""
-        cleaned_user = user_id.strip()
-        if not cleaned_user:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="user_id cannot be blank.",
-            )
+        effective_user = resolve_effective_user_id(
+            claimed_user_id=user_id,
+            authorization=authorization,
+            x_auth_token=x_auth_token,
+        )
         return PreferencesListResponse(
-            user_id=cleaned_user,
-            preferences=service.list_preferences(user_id=cleaned_user),
+            user_id=effective_user,
+            preferences=service.list_preferences(user_id=effective_user),
         )
 
     @application.delete("/preferences/{preference_key}", tags=["Memory"])
     def delete_user_preference(
         preference_key: str,
-        user_id: str = Query(..., min_length=1),
+        user_id: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_auth_token: Optional[str] = Header(default=None, alias="X-Auth-Token"),
         service: ConversationService = Depends(get_conversation_service),
     ) -> dict[str, str]:
         """Remove a persistent preference for the specified user."""
+        effective_user = resolve_effective_user_id(
+            claimed_user_id=user_id,
+            authorization=authorization,
+            x_auth_token=x_auth_token,
+        )
         deleted = service.delete_preference(
-            user_id=user_id.strip(),
+            user_id=effective_user,
             preference_key=preference_key,
         )
         if not deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Preference '{preference_key}' not found for user '{user_id}'.",
+                detail=f"Preference '{preference_key}' not found for user '{effective_user}'.",
             )
         return {"status": "deleted", "preference_key": preference_key}
 
@@ -260,17 +322,18 @@ def create_app(
         tags=["Workspace"],
     )
     def get_workspace(
-        user_id: str = Query(..., min_length=1),
+        user_id: Optional[str] = Query(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_auth_token: Optional[str] = Header(default=None, alias="X-Auth-Token"),
         service: ConversationService = Depends(get_conversation_service),
     ) -> WorkspaceResponse:
         """Inspect persisted contacts, meetings, reminders, and email drafts for a user."""
-        cleaned_user = user_id.strip()
-        if not cleaned_user:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="user_id cannot be blank.",
-            )
-        return service.get_workspace(user_id=cleaned_user)
+        effective_user = resolve_effective_user_id(
+            claimed_user_id=user_id,
+            authorization=authorization,
+            x_auth_token=x_auth_token,
+        )
+        return service.get_workspace(user_id=effective_user)
 
     @application.get(
         "/conversations/{conversation_id}",
@@ -281,13 +344,20 @@ def create_app(
         conversation_id: str,
         user_id: Optional[str] = Query(
             default=None,
-            description="Optional user_id to verify conversation ownership.",
+            description="User ID (or supply Bearer / X-Auth-Token) to verify conversation ownership.",
         ),
         x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+        authorization: Optional[str] = Header(default=None),
+        x_auth_token: Optional[str] = Header(default=None, alias="X-Auth-Token"),
         service: ConversationService = Depends(get_conversation_service),
     ) -> ConversationHistoryResponse:
         """Retrieve conversation history and pending task state."""
-        effective_user_id = user_id or x_user_id
+        effective_user_id = resolve_effective_user_id(
+            claimed_user_id=user_id or x_user_id,
+            authorization=authorization,
+            x_auth_token=x_auth_token,
+            require_non_empty=False,
+        )
         try:
             return service.get_history(
                 conversation_id=conversation_id,

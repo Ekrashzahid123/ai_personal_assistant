@@ -1,6 +1,6 @@
-# AI Personal Assistant (Features 1–4 & 6)
+# AI Personal Assistant (Features 1–4 & 6–8)
 
-Implementation of **Features 1, 2, 3, 4, and 6** for the Axis Cyber Technologies AI Engineering Assessment using **Python, FastAPI, Google Gemini API, CrewAI, Pydantic, SQLite, and Streamlit**.
+Implementation of **Features 1, 2, 3, 4, 6, 7, and 8** for the Axis Cyber Technologies AI Engineering Assessment using **Python, FastAPI, Google Gemini API, CrewAI, Pydantic, SQLite, and Streamlit**.
 
 ---
 
@@ -31,6 +31,15 @@ Implementation of **Features 1, 2, 3, 4, and 6** for the Axis Cyber Technologies
     4. Draft an email (`draft_email`, strictly persisting `status="draft"`, never sent)
   - Enforces explicit user approval before calendar mutations or external drafts, requires re-approval whenever an approved action is modified, and isolates all workspace data by Python-bound `user_id`.
   - Inspect observable workspace state via `GET /workspace?user_id=...`.
+
+- **Feature 7: Failure Handling & Recovery**
+  - Supports repeatable simulated tool failures (`simulate_failure_tool` on `POST /chat`, `POST /chat/upload`, and the Streamlit sidebar).
+  - When a later tool in an action chain fails, earlier succeeded actions stay persisted (`simulated_executed`), the failing step is reported honestly as `failed` (`task_status="partial_failure"`), and downstream steps stay `planned`.
+  - Retrying (`"retry"` / `"Yes, confirm"`) resumes only failed/pending steps without creating duplicate records.
+
+- **Feature 8: Security & User Isolation**
+  - Simulated multi-user token authentication (`AuthService` with SHA-256 hashed tokens: `sk-user1-demo-token` for `user_1`, `sk-user2-demo-token` for `user_2`) via `Authorization: Bearer <token>` or `X-Auth-Token`.
+  - Rejects invalid tokens (`401`) and cross-user spoofing (`403`), enforces `user_id` ownership across all endpoints and SQLite queries, ignores `user_id` claims inside chat text/model output, treats uploaded card content as untrusted data, and redacts credentials from logs/error responses.
 
 - **Not Implemented Yet**
   - Knowledge-base RAG (Feature 5) & Check calendar availability tool

@@ -80,6 +80,7 @@ class IntentService:
         reference_dt: datetime,
         raw_message: str = "",
         extracted_card: Optional[ExtractedBusinessCard] = None,
+        simulate_failure_tool: Optional[str] = None,
     ) -> IntentProcessingResult:
         """Process structured LLM intent against task state, persistent memory, and contacts."""
         if llm_output.operation_mode == "cancel_existing":
@@ -98,6 +99,7 @@ class IntentService:
                 user_id=user_id,
                 timezone_name=timezone_name,
                 reference_dt=reference_dt,
+                simulate_failure_tool=simulate_failure_tool,
             )
 
         # Handle persistent memory preference updates/removals immediately (Feature 3)
@@ -456,6 +458,7 @@ class IntentService:
         user_id: str,
         timezone_name: str,
         reference_dt: datetime,
+        simulate_failure_tool: Optional[str] = None,
     ) -> IntentProcessingResult:
         """Execute planned actions via CrewAI tools upon explicit user confirmation."""
         if existing_task.status == TaskStatus.SIMULATED_COMPLETED:
@@ -500,6 +503,18 @@ class IntentService:
             preference_notes=[],
         )
 
+        # On recovery/retry of a partial failure, preserve already-completed actions so they are not re-run.
+        if existing_task.status == TaskStatus.PARTIAL_FAILURE:
+            prev_by_order = {a.order: a for a in existing_task.actions}
+            preserved_actions: list[PlannedAction] = []
+            for act in evaluated_actions:
+                prev = prev_by_order.get(act.order)
+                if prev is not None and prev.status == ActionStatus.SIMULATED_EXECUTED:
+                    preserved_actions.append(prev)
+                else:
+                    preserved_actions.append(act.model_copy(update={"error": None}))
+            evaluated_actions = preserved_actions
+
         if all_missing or ambiguous_contacts or existing_task.uncertain_card_fields:
             questions = self._build_clarification_questions(
                 missing_fields=all_missing,
@@ -542,6 +557,7 @@ class IntentService:
 
         task_for_execution = existing_task.model_copy(update={"actions": evaluated_actions})
         crew_results_by_tool: dict[str, dict] = {}
+        failed_by_tool: dict[str, str] = {}
         used_crewai_agent = False
         crew_summary = ""
         if self.crew_service is not None:
@@ -549,13 +565,110 @@ class IntentService:
                 repository=self.repository,
                 user_id=user_id,
                 task_state=task_for_execution,
+                simulate_failure_tool=simulate_failure_tool,
             )
             crew_results_by_tool = outcome.results_by_action_type
+            failed_by_tool = outcome.failed_by_tool
             used_crewai_agent = outcome.used_crewai_agent
             crew_summary = outcome.summary
 
+        # Handle partial or full tool failure honestly without claiming success
+        if failed_by_tool:
+            partial_actions: list[PlannedAction] = []
+            for action in evaluated_actions:
+                if action.status == ActionStatus.SIMULATED_EXECUTED:
+                    partial_actions.append(action)
+                    continue
+                expected_tool = CrewExecutionService._expected_tool_for_action(action.action_type)
+                if expected_tool and expected_tool in crew_results_by_tool:
+                    partial_actions.append(
+                        action.model_copy(
+                            update={
+                                "status": ActionStatus.SIMULATED_EXECUTED,
+                                "simulated_result": crew_results_by_tool[expected_tool],
+                                "error": None,
+                            }
+                        )
+                    )
+                elif expected_tool and expected_tool in failed_by_tool:
+                    err = failed_by_tool[expected_tool]
+                    partial_actions.append(
+                        action.model_copy(
+                            update={
+                                "status": ActionStatus.FAILED,
+                                "error": err,
+                                "simulated_result": {
+                                    "failed": True,
+                                    "tool": expected_tool,
+                                    "error": err,
+                                },
+                            }
+                        )
+                    )
+                else:
+                    partial_actions.append(
+                        action.model_copy(
+                            update={
+                                "status": ActionStatus.PLANNED,
+                                "error": None,
+                                "simulated_result": None,
+                            }
+                        )
+                    )
+
+            partial_task = existing_task.model_copy(
+                update={
+                    "status": TaskStatus.PARTIAL_FAILURE,
+                    "actions": partial_actions,
+                    "missing_fields": [],
+                    "ambiguous_contacts": {},
+                    "uncertain_card_fields": [],
+                }
+            )
+            succeeded_desc = [
+                a.description for a in partial_actions if a.status == ActionStatus.SIMULATED_EXECUTED
+            ]
+            failed_desc = [
+                f"{a.description} ({a.error})"
+                for a in partial_actions
+                if a.status == ActionStatus.FAILED
+            ]
+            pending_desc = [
+                a.description for a in partial_actions if a.status == ActionStatus.PLANNED
+            ]
+            parts = []
+            if succeeded_desc:
+                parts.append(f"Completed: {', '.join(succeeded_desc)}.")
+            if failed_desc:
+                parts.append(f"Failed: {', '.join(failed_desc)}.")
+            if pending_desc:
+                parts.append(f"Not executed yet: {', '.join(pending_desc)}.")
+            parts.append(
+                "Please reply 'retry' or 'confirm' to resume the failed/pending actions without duplicating completed records."
+            )
+            return IntentProcessingResult(
+                assistant_message="Partial execution failure. " + " ".join(parts),
+                is_follow_up=True,
+                task_status=TaskStatus.PARTIAL_FAILURE,
+                actions=partial_actions,
+                entities=existing_task.entities,
+                missing_information=[],
+                clarification_questions=[],
+                ambiguous_contacts={},
+                execution_note=(
+                    "Partial failure recorded. Completed actions are preserved in SQLite; retry will resume only failed/pending steps."
+                ),
+                pending_task_to_save=partial_task,
+                extracted_card=existing_task.extracted_card,
+                duplicate_contacts=existing_task.duplicate_contacts,
+            )
+
         simulated_actions: list[PlannedAction] = []
         for action in evaluated_actions:
+            if action.status == ActionStatus.SIMULATED_EXECUTED and action.simulated_result is not None:
+                simulated_actions.append(action)
+                continue
+
             sim_result = action.simulated_result
             if action.action_type == ActionType.SAVE_CONTACT:
                 if "save_contact" in crew_results_by_tool:
@@ -596,6 +709,7 @@ class IntentService:
                     update={
                         "status": ActionStatus.SIMULATED_EXECUTED,
                         "simulated_result": sim_result,
+                        "error": None,
                     }
                 )
             )

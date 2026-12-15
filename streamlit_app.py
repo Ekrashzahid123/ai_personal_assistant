@@ -1,4 +1,4 @@
-"""Streamlit UI for AI Personal Assistant (Features 1-4 & CrewAI Tool Execution)."""
+"""Streamlit UI for AI Personal Assistant (Features 1-4, 6, 7 & 8)."""
 
 import os
 import uuid
@@ -31,7 +31,7 @@ st.set_page_config(
 
 st.title("AI Personal Assistant")
 st.caption(
-    "Features 1-4 & 6: Request Understanding · Contextual Conversation · Persistent Memory · Image-to-Action · CrewAI Tools"
+    "Features 1-4 & 6-8: Request Understanding · Context · Memory · Business Card · CrewAI Tools · Failure Recovery · Security & Isolation"
 )
 
 if "conversation_id" not in st.session_state:
@@ -54,6 +54,42 @@ with st.sidebar:
     user_id = st.selectbox("User Identity", ["user_1", "user_2", "custom"])
     if user_id == "custom":
         user_id = st.text_input("Custom User ID", value="user_custom")
+
+    DEMO_TOKENS = {
+        "user_1": "sk-user1-demo-token",
+        "user_2": "sk-user2-demo-token",
+    }
+    auth_mode = st.selectbox(
+        "Auth Mode (Feature 8)",
+        [
+            "Authenticated (Valid Token)",
+            "Invalid Token (Test 401)",
+            "Cross-User Spoof (Test 403)",
+            "No Token Header",
+        ],
+    )
+    auth_headers: dict[str, str] = {}
+    if auth_mode == "Authenticated (Valid Token)" and user_id in DEMO_TOKENS:
+        auth_headers["Authorization"] = f"Bearer {DEMO_TOKENS[user_id]}"
+    elif auth_mode == "Invalid Token (Test 401)":
+        auth_headers["Authorization"] = "Bearer sk-invalid-test-token"
+    elif auth_mode == "Cross-User Spoof (Test 403)":
+        other_user = "user_2" if user_id == "user_1" else "user_1"
+        auth_headers["Authorization"] = f"Bearer {DEMO_TOKENS[other_user]}"
+
+    simulate_failure_tool = st.selectbox(
+        "Simulate Tool Failure (Feature 7)",
+        [
+            "None",
+            "draft_email",
+            "create_reminder",
+            "create_or_update_meeting",
+            "save_contact",
+            "search_contact",
+        ],
+        help="Forces the selected CrewAI tool to fail during confirmation so partial failure & retry can be tested repeatably.",
+    )
+    failure_tool_param = None if simulate_failure_tool == "None" else simulate_failure_tool
 
     timezone = st.selectbox(
         "Timezone",
@@ -80,6 +116,7 @@ with st.sidebar:
                 resp = httpx.get(
                     f"{api_base_url}/conversations/{st.session_state.conversation_id}",
                     params={"user_id": user_id},
+                    headers=auth_headers,
                     timeout=10.0,
                 )
                 if resp.status_code == 200:
@@ -114,6 +151,7 @@ with st.sidebar:
         pref_resp = httpx.get(
             f"{api_base_url}/preferences",
             params={"user_id": user_id},
+            headers=auth_headers,
             timeout=3.0,
         )
         if pref_resp.status_code == 200:
@@ -166,7 +204,9 @@ with chat_col:
                         "conversation_id": st.session_state.conversation_id,
                         "message": prompt,
                         "timezone": timezone,
+                        **({"simulate_failure_tool": failure_tool_param} if failure_tool_param else {}),
                     },
+                    headers=auth_headers,
                     files={
                         "file": (
                             uploaded_card.name,
@@ -184,7 +224,9 @@ with chat_col:
                         "conversation_id": st.session_state.conversation_id,
                         "message": prompt,
                         "timezone": timezone,
+                        "simulate_failure_tool": failure_tool_param,
                     },
+                    headers=auth_headers,
                     timeout=35.0,
                 )
 
@@ -247,6 +289,7 @@ with inspect_col:
             ws_resp = httpx.get(
                 f"{api_base_url}/workspace",
                 params={"user_id": user_id},
+                headers=auth_headers,
                 timeout=3.0,
             )
             if ws_resp.status_code == 200:
